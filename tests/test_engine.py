@@ -8,8 +8,12 @@ FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
 
 def test_run_qc_all_pass_still_review_due_to_coverage(asset_pass, test_profile, catalog, scoring_config):
-    # Con solo 20/26 reglas implementables, un asset perfecto NUNCA debe salir
-    # PASS todavía -- es la decisión de negocio confirmada con el usuario.
+    # Las 26 reglas del catálogo son implementable: true, pero asset_pass
+    # deliberadamente no trae datos para 6 de ellas (las 3 SEMANTICA_* del paso 4
+    # y las 3 de este paso) -- cobertura 20/26 = 76.9% < 80% -> REVIEW, aunque
+    # el score sea 100. Es la decisión de negocio confirmada con el usuario
+    # (scoring_config.yaml: pass_min_coverage_pct). Ver
+    # test_run_qc_full_coverage_all_pass_is_pass para el caso simétrico en 100%.
     report = run_qc(asset_pass, test_profile, brief=None, catalog=catalog, scoring_config=scoring_config)
     implementable_findings = [f for f in report.findings if f.status != FindingStatus.NOT_EVALUATED]
     assert all(f.status == FindingStatus.PASS for f in implementable_findings)
@@ -44,11 +48,28 @@ def test_run_qc_missing_visual_audio_sections_degrades_gracefully(
 
 
 def test_brief_severity_override_applies_even_when_not_evaluated(asset_pass, test_profile, test_brief, catalog, scoring_config):
+    # asset_pass no trae visual.summary.product_detection -- VISUAL_PRODUCT_DETECTION
+    # (implementable: true desde este paso) cae a NOT_EVALUATED via el gating
+    # estándar de requires_fields, exactamente el mismo mecanismo que SEMANTICA_*.
+    # test_brief SÍ trae semantic.product_description, pero eso solo le importa a
+    # Notebook 02 (rules/ nunca lo lee) -- por eso sigue NOT_EVALUATED igual.
     report = run_qc(asset_pass, test_profile, brief=test_brief, catalog=catalog, scoring_config=scoring_config)
     product_finding = next(f for f in report.findings if f.rule_id == "VISUAL_PRODUCT_DETECTION")
-    assert product_finding.status == FindingStatus.NOT_EVALUATED  # sin CV pipeline (queda fuera de este paso)
-    assert product_finding.severity == Severity.CRITICO  # pero la severidad ya refleja el override del brief
+    assert product_finding.status == FindingStatus.NOT_EVALUATED
+    assert "visual.summary.product_detection" in product_finding.reason
+    assert product_finding.severity == Severity.CRITICO  # el override del brief sigue aplicando
     assert report.brief_id == "test_brief"
+
+
+def test_visual_composition_and_music_voice_not_evaluated_when_absent(asset_pass, test_profile, catalog, scoring_config):
+    # asset_pass no trae composition_analysis/music_voice_analysis -- ambas
+    # reglas (implementable: true, sin gating de brief) caen a NOT_EVALUATED
+    # via el mismo gating estándar de requires_fields, nunca por falta de
+    # configuración del brief (no hay nada que configurar para ellas).
+    report = run_qc(asset_pass, test_profile, brief=None, catalog=catalog, scoring_config=scoring_config)
+    by_id = {f.rule_id: f for f in report.findings}
+    assert by_id["VISUAL_COMPOSITION"].status == FindingStatus.NOT_EVALUATED
+    assert by_id["SONORA_MUSIC_VS_VOICE"].status == FindingStatus.NOT_EVALUATED
 
 
 def test_logo_presence_and_safe_zone_evaluated_and_pass_with_brief(asset_pass, test_profile, test_brief, catalog, scoring_config):
@@ -119,6 +140,64 @@ def test_semantic_rules_pass_flips_verdict_to_pass(asset_pass, test_profile, tes
     assert by_id["SEMANTICA_BRAND_POSITIONING"].status == FindingStatus.PASS
     assert by_id["SEMANTICA_GUIDELINE_COMPLIANCE"].status == FindingStatus.PASS
     assert report.score_summary.coverage_pct > 80
+    assert report.score_summary.verdict == Verdict.PASS
+
+
+def test_visual_and_sonora_gemini_rules_pass_flips_verdict_toward_pass(asset_pass, test_profile, catalog, scoring_config):
+    ak = copy.deepcopy(asset_pass)
+    ak["visual"]["summary"]["product_detection"] = {
+        "identifiable": True,
+        "reasoning": "el kit escolar es claramente visible en los frames",
+    }
+    ak["visual"]["summary"]["composition_analysis"] = {
+        "well_composed": True,
+        "reasoning": "buen encuadre, jerarquía visual clara",
+        "issues": [],
+    }
+    ak["audio"]["summary"]["music_voice_analysis"] = {
+        "narration_audible": True,
+        "reasoning": "la narración se escucha claramente sobre la música de fondo",
+        "whisper_avg_no_speech_prob": 0.03,
+    }
+    report = run_qc(ak, test_profile, brief=None, catalog=catalog, scoring_config=scoring_config)
+    by_id = {f.rule_id: f for f in report.findings}
+    assert by_id["VISUAL_PRODUCT_DETECTION"].status == FindingStatus.PASS
+    assert by_id["VISUAL_COMPOSITION"].status == FindingStatus.PASS
+    assert by_id["SONORA_MUSIC_VS_VOICE"].status == FindingStatus.PASS
+    assert report.score_summary.coverage_pct > 80
+    assert report.score_summary.verdict == Verdict.PASS
+
+
+def test_run_qc_full_coverage_all_pass_is_pass(asset_pass, test_profile, test_brief, catalog, scoring_config):
+    # Última pieza del catálogo (26/26 implementable): con TODOS los datos
+    # presentes y compliant -- las 3 SEMANTICA_* del paso 4 más las 3 de este
+    # paso -- se alcanza 100% de cobertura y el veredicto es PASS de verdad,
+    # no solo REVIEW. Valida la regla de negocio de cobertura desde el otro lado.
+    ak = copy.deepcopy(asset_pass)
+    ak["semantic"] = {
+        "message_compliance": {
+            "compliant": True,
+            "reasoning": "ok",
+            "matched_messages": ["Envio gratis en compras desde $50.000"],
+            "missing_messages": [],
+        },
+        "brand_positioning": {"compliant": True, "reasoning": "ok"},
+        "guideline_compliance": {
+            "compliant": True,
+            "reasoning": "ok",
+            "disclaimer_check": {"required": True, "found": True, "matched_text": "Aplican términos y condiciones"},
+        },
+    }
+    ak["visual"]["summary"]["product_detection"] = {"identifiable": True, "reasoning": "ok"}
+    ak["visual"]["summary"]["composition_analysis"] = {"well_composed": True, "reasoning": "ok", "issues": []}
+    ak["audio"]["summary"]["music_voice_analysis"] = {
+        "narration_audible": True,
+        "reasoning": "ok",
+        "whisper_avg_no_speech_prob": 0.02,
+    }
+    report = run_qc(ak, test_profile, brief=test_brief, catalog=catalog, scoring_config=scoring_config)
+    assert report.score_summary.coverage_pct == 100.0
+    assert report.score_summary.score == 100
     assert report.score_summary.verdict == Verdict.PASS
 
 

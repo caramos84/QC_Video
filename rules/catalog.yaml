@@ -4,9 +4,11 @@
 # - layer: tecnica | visual | sonora | semantica  (las 4 capas del board de Miro)
 # - default_severity: critico | error_de_marca | error_tecnico | warning
 #   (override-able por campaña en samples/briefs/*.yaml -> severity_overrides)
-# - implementable: si hay una función real en rules/checks.py (true) o es un
-#   stub NOT_EVALUATED (false) porque el dato de origen todavía no existe en
-#   el pipeline (sin CV, sin análisis de calidad de audio, sin capa semántica).
+# - implementable: si hay una función real en rules/checks.py. Las 26 reglas
+#   del catálogo son implementable: true -- NOT_EVALUATED puede seguir
+#   ocurriendo en tiempo de ejecución por datos faltantes en asset_knowledge.json
+#   (brief no configuró una dimensión opcional, o una llamada a Gemini falló
+#   upstream en el notebook correspondiente).
 # - requires_fields: paths (dot notation) dentro de asset_knowledge.json que
 #   deben existir y no ser null para poder evaluar la regla.
 # - requires_profile_fields: paths dentro del profile (profiles/*.yaml) que
@@ -157,11 +159,18 @@ rules:
   - rule_id: VISUAL_PRODUCT_DETECTION
     layer: visual
     default_severity: warning
-    implementable: false
-    description: "El producto anunciado es visualmente identificable."
-    requires_fields: ["visual.product_detection"]
+    implementable: true
+    description: >-
+      El producto anunciado (brief.semantic.product_description) es
+      visualmente identificable en los frames, evaluado por Gemini 3.6 Flash
+      sobre las imágenes reales de los frames (Notebook 02 -- es el único
+      notebook que todavía tiene los JPEGs en disco). Si el brief no
+      configura product_description, Notebook 02 no llama a Gemini para esta
+      dimensión (ahorra costo, mismo principio que SEMANTICA_*) y
+      visual.summary.product_detection queda ausente -> NOT_EVALUATED.
+    requires_fields: ["visual.summary.product_detection"]
     requires_profile_fields: []
-    not_evaluated_reason: "no_cv_pipeline"
+    check_fn: check_product_detection
 
   - rule_id: VISUAL_DOMINANT_COLOR
     layer: visual
@@ -179,11 +188,18 @@ rules:
   - rule_id: VISUAL_COMPOSITION
     layer: visual
     default_severity: warning
-    implementable: false
-    description: "Composición y legibilidad general del frame (más allá de densidad de palabras)."
-    requires_fields: ["visual.composition_analysis"]
+    implementable: true
+    description: >-
+      Composición y legibilidad general del frame (más allá de densidad de
+      palabras), evaluada por Gemini 3.6 Flash sobre las imágenes reales de
+      los frames (Notebook 02). A diferencia de VISUAL_PRODUCT_DETECTION, no
+      depende de ningún campo del brief -- se evalúa incondicionalmente,
+      igual que SONORA_SILENCE_DETECTION/SONORA_VOLUME_LOUDNESS. Solo queda
+      NOT_EVALUATED si la llamada a Gemini falla (red, parseo, API key
+      ausente), nunca por falta de configuración del brief.
+    requires_fields: ["visual.summary.composition_analysis"]
     requires_profile_fields: []
-    not_evaluated_reason: "no_cv_pipeline"
+    check_fn: check_composition
 
   # ---- Capa sonora ----
   - rule_id: SONORA_AUDIO_PRESENT
@@ -250,11 +266,17 @@ rules:
   - rule_id: SONORA_MUSIC_VS_VOICE
     layer: sonora
     default_severity: warning
-    implementable: false
-    description: "Balance entre música y voz es adecuado."
-    requires_fields: ["audio.music_voice_analysis"]
+    implementable: true
+    description: >-
+      Balance entre música y voz es adecuado (la narración se escucha por
+      encima de la música/ambiente), evaluado por Gemini 3.6 Flash sobre el
+      audio real (audio.wav, Notebook 03 -- es el único notebook que todavía
+      tiene el waveform en disco). Se evalúa incondicionalmente (no hay nada
+      que "configurar" en el brief para esta dimensión, igual que
+      VISUAL_COMPOSITION). Solo NOT_EVALUATED si la llamada a Gemini falla.
+    requires_fields: ["audio.summary.music_voice_analysis"]
     requires_profile_fields: []
-    not_evaluated_reason: "no_audio_quality_pipeline"
+    check_fn: check_music_vs_voice
 
   # ---- Capa semántica ----
   - rule_id: SEMANTICA_MESSAGE_COMPLIANCE

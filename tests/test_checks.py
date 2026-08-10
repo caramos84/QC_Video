@@ -541,6 +541,61 @@ def test_check_semantic_guideline_compliance_fail():
     assert evidence["disclaimer_check"]["found"] is False
 
 
+def _ak_with_visual(key, value):
+    return {"visual": {"summary": {key: value}}}
+
+
+def _ak_with_audio(key, value):
+    return {"audio": {"summary": {key: value}}}
+
+
+def test_check_product_detection_pass():
+    ak = _ak_with_visual("product_detection", {"identifiable": True, "reasoning": "se ve claramente el kit escolar"})
+    status, message, _ = checks.check_product_detection(ak, {}, None)
+    assert status == FindingStatus.PASS
+    assert "identificable" in message.lower()
+
+
+def test_check_product_detection_fail():
+    ak = _ak_with_visual("product_detection", {"identifiable": False, "reasoning": "no se distingue el producto"})
+    status, _, _ = checks.check_product_detection(ak, {}, None)
+    assert status == FindingStatus.FAIL
+
+
+def test_check_composition_pass():
+    ak = _ak_with_visual("composition_analysis", {"well_composed": True, "reasoning": "buen encuadre", "issues": []})
+    status, _, _ = checks.check_composition(ak, {}, None)
+    assert status == FindingStatus.PASS
+
+
+def test_check_composition_fail_reports_issues():
+    ak = _ak_with_visual(
+        "composition_analysis",
+        {"well_composed": False, "reasoning": "texto tapa el producto", "issues": ["texto sobre el producto"]},
+    )
+    status, _, evidence = checks.check_composition(ak, {}, None)
+    assert status == FindingStatus.FAIL
+    assert evidence["issues"] == ["texto sobre el producto"]
+
+
+def test_check_music_vs_voice_pass():
+    ak = _ak_with_audio(
+        "music_voice_analysis",
+        {"narration_audible": True, "reasoning": "voz clara", "whisper_avg_no_speech_prob": 0.05},
+    )
+    status, _, _ = checks.check_music_vs_voice(ak, {}, None)
+    assert status == FindingStatus.PASS
+
+
+def test_check_music_vs_voice_fail():
+    ak = _ak_with_audio(
+        "music_voice_analysis",
+        {"narration_audible": False, "reasoning": "música tapa la voz", "whisper_avg_no_speech_prob": None},
+    )
+    status, _, _ = checks.check_music_vs_voice(ak, {}, None)
+    assert status == FindingStatus.FAIL
+
+
 def test_not_evaluated_factory():
     status, message, evidence = checks.not_evaluated("motivo de prueba")
     assert status == FindingStatus.NOT_EVALUATED
