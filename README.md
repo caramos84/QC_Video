@@ -89,7 +89,7 @@ frames/
 
 ### Notebook 02 — Visual Analyzer
 
-Processes extracted frames with OCR (EasyOCR, es/en), extracts dominant colors via `cv2.kmeans`, and — optionally, if a reference logo image is uploaded — detects logo presence/position via `cv2.ORB` feature matching. **Does not yet do product/composition detection** — those are tracked as `NOT_EVALUATED` rules in the rules engine (product varies too much for reference-image matching, composition is largely subjective/heuristic). (CTA detection doesn't need its own CV step — the rules engine matches a campaign brief's expected CTA text against the OCR output already produced here.)
+Processes extracted frames with OCR (EasyOCR, es/en), extracts dominant colors via `cv2.kmeans`, and — optionally, if a reference logo image is uploaded — detects logo presence/position via `cv2.ORB` feature matching. Also sends the actual frame images (not just OCR text) to Gemini 3.6 Flash in one call: composition/legibility is always evaluated, and product identifiability is evaluated too if `PRODUCT_DESCRIPTION` (copied from `brief.semantic.product_description`) is filled in — see [Rules Engine](#rules-engine). (CTA detection doesn't need its own CV step — the rules engine matches a campaign brief's expected CTA text against the OCR output already produced here.)
 
 Capabilities:
 
@@ -98,6 +98,7 @@ Capabilities:
 - Bounding boxes per detected text
 - Dominant color extraction (k-means, top 5 by prevalence)
 - Logo presence + position detection (ORB feature matching, optional reference image; skipped entirely if none is uploaded)
+- Product identifiability + general composition/legibility (Gemini 3.6 Flash vision over the actual frames)
 
 Outputs:
 
@@ -110,7 +111,7 @@ frame_analysis/
 
 ### Notebook 03 — Audio Analyzer
 
-Processes the extracted audio with Whisper ("base" model), plus silence detection (RMS windowing over the raw waveform) and loudness measurement (`pyloudnorm`, ITU-R BS.1770 — real LUFS/LKFS, comparable against the targets a couple of placements publish in `context/matriz_medios.json`). **Does not yet classify music vs. voice** — that's tracked as a `NOT_EVALUATED` rule (judged unreliable without an ML model, same reasoning as deferring product/composition detection in Notebook 02).
+Processes the extracted audio with Whisper ("base" model), plus silence detection (RMS windowing over the raw waveform) and loudness measurement (`pyloudnorm`, ITU-R BS.1770 — real LUFS/LKFS, comparable against the targets a couple of placements publish in `context/matriz_medios.json`). Also sends the actual `audio.wav` to Gemini 3.6 Flash to evaluate whether narration is audible over music/ambient sound — evaluated unconditionally, same spirit as silence/loudness (no brief config needed).
 
 Capabilities:
 
@@ -120,6 +121,7 @@ Capabilities:
 - Word counting
 - Silence detection (contiguous silent segments ≥0.5s, RMS threshold)
 - Integrated loudness measurement (LUFS, ITU-R BS.1770)
+- Music-vs-voice balance (Gemini 3.6 Flash audio understanding over the actual waveform)
 
 Outputs:
 
@@ -146,10 +148,10 @@ qc_summary.md
 
 ## Rules Engine
 
-`rules/` is a standalone, testable Python package (`pytest`, 98 tests, 86% coverage) — see [`context/matriz_medios.md`](context/matriz_medios.md) for how the technical specs were sourced.
+`rules/` is a standalone, testable Python package (`pytest`, 107 tests, 86% coverage) — see [`context/matriz_medios.md`](context/matriz_medios.md) for how the technical specs were sourced.
 
-- **`rules/catalog.yaml`** — 26 rules across 4 layers (técnica / visual / sonora / semántica). 23 are implemented against what Notebooks 01–04 actually produce today: codec, frame rate and file size (via `ffprobe`/`os.path.getsize` in Notebook 01); CTA detection (reuses the OCR text Notebook 02 already extracts); dominant-color matching (`cv2.kmeans` over sampled frame pixels); logo presence + safe-zone position (`cv2.ORB` feature matching against an optional reference logo image uploaded in Notebook 02); silence detection and loudness/LUFS measurement (RMS windowing + `pyloudnorm`/ITU-R BS.1770 in Notebook 03); message compliance, brand positioning and guideline/legal-disclaimer compliance (`SEMANTICA_*`, Gemini 3.6 Flash over OCR text + audio transcript in Notebook 04 — see [`context/llm_providers_comparison.md`](context/llm_providers_comparison.md) for the provider decision). 3 remain `NOT_EVALUATED` stubs with an explicit reason (no product-detection/composition CV, no music-vs-voice classification) — missing data is never silently treated as a pass. **`rules/` itself still has zero image/audio/ML/LLM dependencies** — all signal-level computation and the Gemini call happen upstream in the notebooks; the package only ever compares already-computed JSON fields (colors as hex strings, OCR text as strings, logo bounding boxes as 0–1 fractions, LUFS as a number, semantic verdicts as `{compliant, reasoning, ...}` dicts), which is what keeps it fast/testable/CI-friendly.
-- **Semantic layer is cost-gated, not brief-optional-PASS**: unlike CTA/color/logo (which PASS informatively when the brief doesn't configure them), `SEMANTICA_*` rules skip the Gemini call entirely for any dimension the brief doesn't configure — no reference text means no LLM call to make, and the rule falls back to `NOT_EVALUATED` via the same `requires_fields` gating every other rule uses. Deliberate: these rules default to `error_de_marca` severity, so an implicit PASS would carry more weight than on a cheap OCR check.
+- **`rules/catalog.yaml`** — 26 rules across 4 layers (técnica / visual / sonora / semántica), **all 26 implementable** as of this step: codec, frame rate and file size (via `ffprobe`/`os.path.getsize` in Notebook 01); CTA detection (reuses the OCR text Notebook 02 already extracts); dominant-color matching (`cv2.kmeans` over sampled frame pixels); logo presence + safe-zone position (`cv2.ORB` feature matching against an optional reference logo image uploaded in Notebook 02); silence detection and loudness/LUFS measurement (RMS windowing + `pyloudnorm`/ITU-R BS.1770 in Notebook 03); message compliance, brand positioning and guideline/legal-disclaimer compliance (`SEMANTICA_*`, Gemini 3.6 Flash over OCR text + audio transcript in Notebook 04 — see [`context/llm_providers_comparison.md`](context/llm_providers_comparison.md) for the provider decision); product identifiability and general composition/legibility (`VISUAL_PRODUCT_DETECTION`, `VISUAL_COMPOSITION`, Gemini 3.6 Flash *vision* over the actual frame images in Notebook 02 — the first checks in this engine grounded on raw pixels rather than derived OCR text); music-vs-voice balance (`SONORA_MUSIC_VS_VOICE`, Gemini 3.6 Flash *audio* understanding over the actual `audio.wav` in Notebook 03). There are no more permanent `NOT_EVALUATED` stubs — `NOT_EVALUATED` can still happen at runtime (a cost-gated dimension the brief didn't configure, or a Gemini call failing upstream), but it's never "we haven't built this yet." **`rules/` itself still has zero image/audio/ML/LLM dependencies** — all signal-level computation and every Gemini call happen upstream in the notebooks; the package only ever compares already-computed JSON fields (colors as hex strings, OCR text as strings, logo bounding boxes as 0–1 fractions, LUFS as a number, Gemini verdicts as `{compliant/identifiable/well_composed/narration_audible, reasoning, ...}` dicts), which is what keeps it fast/testable/CI-friendly.
+- **Cost-gated vs. unconditional Gemini checks**: `SEMANTICA_*` and `VISUAL_PRODUCT_DETECTION` skip the Gemini call entirely for any dimension the brief doesn't configure (no reference text means no LLM call to make, `NOT_EVALUATED` via the same `requires_fields` gating every other rule uses — deliberate, since these default to `error_de_marca`/high-stakes severity and an implicit PASS would carry more weight than on a cheap OCR check). `VISUAL_COMPOSITION` and `SONORA_MUSIC_VS_VOICE` have no brief to gate on in the first place — they're general quality judgment, not "does this match what the brief asked for" — so they're evaluated unconditionally, same spirit as `SONORA_SILENCE_DETECTION`/`SONORA_VOLUME_LOUDNESS`: treated as another signal-computation step (like OCR/ORB/Whisper/pyloudnorm), not a brief-gated business rule. Either way, a failed/errored Gemini call degrades to `NOT_EVALUATED`, never a false `FAIL`.
 - **Logo detection is brief-coupled by design**: unlike every other check, matching a reference logo needs the actual reference image at CV-computation time, so Notebook 02 takes an *optional* reference-logo upload (skip it and `logo_detection` stays `null` → both logo rules fall back to `NOT_EVALUATED`, never a false `FAIL`). This means a given `asset_knowledge.json` is only meaningful for logo checks against the one brief/logo used when Notebook 02 ran — re-run Notebook 02 if you need to check the same footage against a different brand's logo. Accepted tradeoff: in practice one ad creative belongs to one campaign anyway.
 - **`profiles/`** — 25 channel/placement profiles (Meta, TikTok, Google/YouTube/DV360, LinkedIn, Pinterest, CTV), auto-generated from [`context/matriz_medios.json`](context/matriz_medios.json) via `python -m rules.tools.build_profiles_from_matriz`. Never hand-edit a profile — edit the matrix and regenerate.
 - **`samples/briefs/`** — per-campaign business rules (CTA text, legal disclaimers, brand colors/logo) that can override a rule's severity for that campaign.
@@ -181,10 +183,11 @@ This architecture provides:
 
 ---
 
-# Planned Features (not yet implemented — tracked as `NOT_EVALUATED` catalog rules)
+# Planned Features
 
-- Product detection / composition analysis (`VISUAL_PRODUCT_DETECTION`, `VISUAL_COMPOSITION`)
-- Music-vs-voice classification (`SONORA_MUSIC_VS_VOICE`) — deferred, unreliable without a real ML model
+All 26 catalog rules are implemented — nothing left here that's specific to the
+rules engine. What's still open:
+
 - Dashboard (SPHERE UI — design system + components already available, see below)
 - Harness CI provisioning (pipeline-as-code already written, account setup pending)
 
@@ -201,13 +204,7 @@ This architecture provides:
 - Pandas
 - NumPy
 - PyYAML, jsonschema, pytest, ruff (rules engine)
-- google-genai (Gemini 3.6 Flash) — semantic layer, Notebook 04
-
-Future versions:
-
-- GPT Vision
-- Azure AI Vision
-- Vertex AI
+- google-genai (Gemini 3.6 Flash) — semantic layer (Notebook 04), visual product/composition analysis (Notebook 02), music-vs-voice balance (Notebook 03)
 
 ---
 
@@ -222,7 +219,7 @@ QC_Video/
 │   └── 04_DecisionEngine.ipynb      # thin wrapper over rules/
 │
 ├── rules/                            # the real QC Decision Engine
-│   ├── catalog.yaml                  # 26 rules, implementable vs NOT_EVALUATED
+│   ├── catalog.yaml                  # 26 rules, all implementable
 │   ├── engine.py / checks.py / scoring.py / report.py / loaders.py / models.py
 │   ├── schema/                       # JSON Schemas for profiles + briefs
 │   └── tools/build_profiles_from_matriz.py
@@ -233,7 +230,7 @@ QC_Video/
 │   ├── briefs/                       # example campaign brief
 │   └── assets/                       # example asset_knowledge.json
 │
-├── tests/                            # pytest suite (98 tests)
+├── tests/                            # pytest suite (107 tests)
 │
 ├── outputs/                          # generated qc_report/qc_score/qc_summary (gitignored)
 │
@@ -258,7 +255,7 @@ QC_Video/
 - [x] Logo presence + safe-zone position via ORB feature matching against an optional reference image (`VISUAL_LOGO_PRESENCE`, `VISUAL_LOGO_SAFE_ZONE`)
 - [x] Silence detection + loudness/LUFS measurement (`SONORA_SILENCE_DETECTION`, `SONORA_VOLUME_LOUDNESS` — 20/26 catalog rules implemented)
 - [x] Semantic/brief compliance via LLM (Gemini 3.6 Flash, Notebook 04) — message compliance, brand positioning, guideline/legal-disclaimer compliance (`SEMANTICA_MESSAGE_COMPLIANCE`, `SEMANTICA_BRAND_POSITIONING`, `SEMANTICA_GUIDELINE_COMPLIANCE` — 23/26 catalog rules now implemented)
-- [ ] Product detection / composition analysis / music-vs-voice classification (`VISUAL_PRODUCT_DETECTION`, `VISUAL_COMPOSITION`, `SONORA_MUSIC_VS_VOICE` — deferred, all three judged unreliable without a real ML model or reference-image mechanism that doesn't exist yet)
+- [x] Product detection / composition analysis / music-vs-voice classification via Gemini vision+audio (Notebook 02/03) (`VISUAL_PRODUCT_DETECTION`, `VISUAL_COMPOSITION`, `SONORA_MUSIC_VS_VOICE` — 26/26 catalog rules now implemented)
 - [ ] Dashboard (SPHERE UI)
 - [ ] Harness CI provisioning + Production Deployment
 

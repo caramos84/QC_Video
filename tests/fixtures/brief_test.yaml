@@ -11,6 +11,7 @@ semantic:
   key_messages: ["Envio gratis en compras desde $50.000"]
   brand_positioning_statement: "Marca líder, cercana y confiable para las familias colombianas."
   guidelines_text: "Tono cercano y positivo; no usar superlativos absolutos sin respaldo."
+  product_description: "Kit de útiles escolares"
 brand:
   required_logo_present: true
   brand_colors_hex: ["#E2001A"]

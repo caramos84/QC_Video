@@ -14,6 +14,22 @@ dev = [
     "pytest-cov>=5.0",
     "ruff>=0.6",
 ]
+# service/: demo local que corre el pipeline real (frames/OCR/color/logo/audio/voz)
+# fuera de Colab, sirviendo service/static/sphere_flow.html. rapidocr/faster-whisper
+# (en vez de easyocr/openai-whisper) porque torch no publica wheel para Python 3.13
+# en Mac Intel -- son reemplazos sin-torch con la misma salida funcional, no una
+# preferencia de arquitectura. Ver service/README.md.
+service = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "python-multipart>=0.0.9",
+    "opencv-python-headless>=4.9",
+    "scipy>=1.13",
+    "pyloudnorm>=0.2",
+    "imageio-ffmpeg>=0.5",
+    "rapidocr>=3.0",
+    "faster-whisper>=1.0",
+]
 
 [build-system]
 requires = ["setuptools>=68"]

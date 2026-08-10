@@ -548,8 +548,55 @@ def check_semantic_guideline_compliance(asset_knowledge: dict, profile: dict, br
 
 
 def not_evaluated(reason: str) -> CheckResult:
-    """Factory compartido por todas las reglas con implementable: false."""
+    """Factory compartido para NOT_EVALUATED (regla no implementable, o
+    requires_fields/requires_profile_fields faltantes en tiempo de ejecución)."""
     return FindingStatus.NOT_EVALUATED, f"No evaluado: {reason}", None
+
+
+def check_product_detection(asset_knowledge: dict, profile: dict, brief: dict | None) -> CheckResult:
+    result = get_field(asset_knowledge, "visual.summary.product_detection")
+    if result.get("identifiable"):
+        return (
+            FindingStatus.PASS,
+            f"Producto identificable visualmente: {result.get('reasoning', '')}",
+            result,
+        )
+    return (
+        FindingStatus.FAIL,
+        f"Producto no identificable visualmente: {result.get('reasoning', '')}",
+        result,
+    )
+
+
+def check_composition(asset_knowledge: dict, profile: dict, brief: dict | None) -> CheckResult:
+    result = get_field(asset_knowledge, "visual.summary.composition_analysis")
+    if result.get("well_composed"):
+        return (
+            FindingStatus.PASS,
+            f"Composición general adecuada: {result.get('reasoning', '')}",
+            result,
+        )
+    issues = result.get("issues") or []
+    return (
+        FindingStatus.FAIL,
+        f"Composición con problemas ({issues}): {result.get('reasoning', '')}",
+        result,
+    )
+
+
+def check_music_vs_voice(asset_knowledge: dict, profile: dict, brief: dict | None) -> CheckResult:
+    result = get_field(asset_knowledge, "audio.summary.music_voice_analysis")
+    if result.get("narration_audible"):
+        return (
+            FindingStatus.PASS,
+            f"Narración/voz audible por sobre la música: {result.get('reasoning', '')}",
+            result,
+        )
+    return (
+        FindingStatus.FAIL,
+        f"Narración/voz no claramente audible sobre la música: {result.get('reasoning', '')}",
+        result,
+    )
 
 
 CHECK_REGISTRY: dict[str, CheckFn] = {
@@ -576,4 +623,7 @@ CHECK_REGISTRY: dict[str, CheckFn] = {
     "check_semantic_message_compliance": check_semantic_message_compliance,
     "check_semantic_brand_positioning": check_semantic_brand_positioning,
     "check_semantic_guideline_compliance": check_semantic_guideline_compliance,
+    "check_product_detection": check_product_detection,
+    "check_composition": check_composition,
+    "check_music_vs_voice": check_music_vs_voice,
 }

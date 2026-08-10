@@ -16,3 +16,6 @@ outputs/*
 
 # Local Claude Code project state
 .claude/
+
+# Demo service: uploaded videos + extracted frames (user content, not source)
+service/_jobs/
