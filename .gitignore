@@ -19,3 +19,6 @@ outputs/*
 
 # Demo service: uploaded videos + extracted frames (user content, not source)
 service/_jobs/
+
+# Local secrets (GEMINI_API_KEY, etc.) -- never committed
+.env
