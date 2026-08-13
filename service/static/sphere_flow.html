@@ -359,7 +359,7 @@ button { font-family: inherit; cursor: pointer; }
     <div class="recent">
       <div class="recent-title">Nota</div>
       <div class="recent-item">
-        <div><div class="name">Este demo corre el pipeline real (frames, OCR, color dominante, logo, transcripción, silencios, loudness) contra el perfil <span class="mono">meta_instagram_reels</span></div><div class="sub">Sin Gemini en este equipo todavía — <span class="mono">SEMANTICA_*</span>, <span class="mono">PRODUCT_DETECTION</span>, <span class="mono">COMPOSITION</span> y <span class="mono">MUSIC_VS_VOICE</span> quedan <span class="mono">NOT_EVALUATED</span>, por diseño.</div></div>
+        <div><div class="name">Este demo corre el pipeline completo (frames, OCR, color dominante, logo, transcripción, silencios, loudness, Gemini) contra el perfil <span class="mono">meta_instagram_reels</span></div><div class="sub">Si no hay <span class="mono">GEMINI_API_KEY</span> configurada, <span class="mono">SEMANTICA_*</span>, <span class="mono">PRODUCT_DETECTION</span>, <span class="mono">COMPOSITION</span> y <span class="mono">MUSIC_VS_VOICE</span> quedan <span class="mono">NOT_EVALUATED</span> — nunca un error, por diseño.</div></div>
       </div>
     </div>
   </main>
@@ -401,6 +401,10 @@ button { font-family: inherit; cursor: pointer; }
           <div class="step pending" data-step="speech">
             <div class="step-icon"></div>
             <div class="step-label">Transcribiendo voz</div>
+          </div>
+          <div class="step pending" data-step="ai">
+            <div class="step-icon"></div>
+            <div class="step-label">Evaluando con Gemini — marca, producto, música/voz</div>
           </div>
           <div class="step pending" data-step="report">
             <div class="step-icon"></div>
@@ -560,7 +564,7 @@ function renderReport(report, keyframes, jobId) {
   };
 }
 
-var STEP_ORDER = ['frames', 'visual', 'audio', 'speech', 'report'];
+var STEP_ORDER = ['frames', 'visual', 'audio', 'speech', 'ai', 'report'];
 
 function updateSteps(stepsDone, currentStep) {
   document.querySelectorAll('#stepsList .step').forEach(function (el) {

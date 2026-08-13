@@ -9,17 +9,20 @@ Reusa rules/ tal cual (run_qc, normalize_codec) sin tocarlo.
 """
 from __future__ import annotations
 
+import base64
 import math
+import os
 import subprocess
 import threading
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 import cv2
 import imageio_ffmpeg
 import numpy as np
 import pyloudnorm as pyln
+from pydantic import BaseModel
 from scipy.io import wavfile
 
 from rules.checks import normalize_codec
@@ -27,6 +30,8 @@ from rules.engine import run_qc
 from rules.loaders import load_brief, load_profile
 
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+GEMINI_MODEL = "gemini-3.6-flash"
+MAX_FRAMES_FOR_GEMINI = 30
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 JOBS_DIR = REPO_ROOT / "service" / "_jobs"
@@ -45,6 +50,8 @@ JOBS: dict[str, dict[str, Any]] = {}
 
 _ocr_engine = None
 _whisper_model = None
+_genai_client = None
+_genai_client_checked = False
 
 
 def _get_ocr_engine():
@@ -63,6 +70,73 @@ def _get_whisper_model():
 
         _whisper_model = WhisperModel("base", device="cpu", compute_type="int8")
     return _whisper_model
+
+
+def _get_genai_client():
+    """None si no hay GEMINI_API_KEY -- las reglas de Gemini quedan NOT_EVALUATED,
+    nunca un error duro (mismo principio de degradación que el resto del pipeline)."""
+    global _genai_client, _genai_client_checked
+    if not _genai_client_checked:
+        _genai_client_checked = True
+        api_key = os.environ.get("GEMINI_API_KEY")
+        if api_key:
+            from google import genai
+
+            _genai_client = genai.Client(api_key=api_key)
+    return _genai_client
+
+
+# ---- Schemas Pydantic para salida estructurada de Gemini (Interactions API) ----
+
+class ProductDetection(BaseModel):
+    identifiable: bool
+    reasoning: str
+
+
+class CompositionAnalysis(BaseModel):
+    well_composed: bool
+    reasoning: str
+    issues: list[str]
+
+
+class VisualGeminiAnalysis(BaseModel):
+    product_detection: Optional[ProductDetection] = None
+    composition_analysis: Optional[CompositionAnalysis] = None
+
+
+class MusicVoiceAnalysis(BaseModel):
+    narration_audible: bool
+    reasoning: str
+
+
+class MessageCompliance(BaseModel):
+    compliant: bool
+    reasoning: str
+    matched_messages: list[str]
+    missing_messages: list[str]
+
+
+class BrandPositioning(BaseModel):
+    compliant: bool
+    reasoning: str
+
+
+class DisclaimerCheck(BaseModel):
+    required: bool
+    found: bool
+    matched_text: Optional[str] = None
+
+
+class GuidelineCompliance(BaseModel):
+    compliant: bool
+    reasoning: str
+    disclaimer_check: Optional[DisclaimerCheck] = None
+
+
+class SemanticAnalysis(BaseModel):
+    message_compliance: Optional[MessageCompliance] = None
+    brand_positioning: Optional[BrandPositioning] = None
+    guideline_compliance: Optional[GuidelineCompliance] = None
 
 
 def create_job(video_bytes: bytes, filename: str, logo_bytes: bytes | None = None, logo_filename: str | None = None) -> str:
@@ -121,10 +195,21 @@ def _run_pipeline(job_id: str, video_path: Path, job_dir: Path, logo_path: Path 
             silence_analysis, loudness_analysis = _analyze_audio(audio_path)
 
         _set_step(job_id, "speech")
-        speech_summary = _transcribe(audio_path) if audio_present else None
+        speech_result = _transcribe(audio_path) if audio_present else None
+        speech_summary, transcript_text = speech_result if speech_result else (None, "")
+
+        profile = load_profile(PROFILE_PATH)
+        brief = load_brief(BRIEF_PATH) if BRIEF_PATH.exists() else None
+
+        _set_step(job_id, "ai")
+        product_description = ((brief or {}).get("semantic") or {}).get("product_description")
+        visual_ai = _analyze_visual_gemini(frame_paths, product_description)
+        music_voice_analysis = _analyze_audio_gemini(audio_path) if audio_present else None
+        ocr_lines = [t for f in frames_analysis for t in f.get("text", [])]
+        semantic_ai = _analyze_semantic_gemini(ocr_lines, transcript_text, brief)
 
         _set_step(job_id, "report")
-        visual_summary: dict[str, Any] = {"dominant_colors": dominant_colors, **text_summary}
+        visual_summary: dict[str, Any] = {"dominant_colors": dominant_colors, **text_summary, **visual_ai}
         if logo_detection is not None:
             visual_summary["logo_detection"] = logo_detection
 
@@ -135,6 +220,8 @@ def _run_pipeline(job_id: str, video_path: Path, job_dir: Path, logo_path: Path 
             audio_summary["loudness_analysis"] = loudness_analysis
         if speech_summary is not None:
             audio_summary.update(speech_summary)
+        if music_voice_analysis is not None:
+            audio_summary["music_voice_analysis"] = music_voice_analysis
 
         asset_knowledge: dict[str, Any] = {
             "asset": {
@@ -151,11 +238,11 @@ def _run_pipeline(job_id: str, video_path: Path, job_dir: Path, logo_path: Path 
                 },
             },
             "visual": {"summary": visual_summary, "frames": frames_analysis},
-            "audio": {"summary": audio_summary},
+            "audio": {"summary": audio_summary, "transcript": {"text": transcript_text}},
         }
+        if semantic_ai:
+            asset_knowledge["semantic"] = semantic_ai
 
-        profile = load_profile(PROFILE_PATH)
-        brief = load_brief(BRIEF_PATH) if BRIEF_PATH.exists() else None
         report = run_qc(asset_knowledge, profile, brief=brief, asset_id=video_path.name)
 
         job["report"] = report.to_dict()
@@ -342,18 +429,202 @@ def _detect_logo(logo_path: Path, frame_paths: list[Path]) -> dict[str, Any] | N
     }
 
 
-def _transcribe(audio_path: Path) -> dict[str, Any] | None:
+def _transcribe(audio_path: Path) -> tuple[dict[str, Any], str] | None:
     model = _get_whisper_model()
     segments_iter, info = model.transcribe(str(audio_path), language=None)
     segments = list(segments_iter)
     text = " ".join(s.text.strip() for s in segments).strip()
     words = text.split()
-    return {
+    summary = {
         "language": info.language,
         "speech_detected": len(words) > 0,
         "word_count": len(words),
         "segments": len(segments),
     }
+    return summary, text
+
+
+def _analyze_visual_gemini(frame_paths: list[Path], product_description: str | None) -> dict[str, Any]:
+    client = _get_genai_client()
+    if client is None or not frame_paths:
+        return {}
+
+    want_product = bool(product_description and product_description.strip())
+    prompt_parts = [
+        "Eres un revisor de QC visual para creatividades publicitarias de video.",
+        f"Se te muestran {len(frame_paths)} frames extraídos del video (1 por segundo aprox).",
+        "",
+        "## Evaluación: composición y legibilidad general",
+        "Evalúa la composición general de los frames (encuadre, jerarquía visual, "
+        "legibilidad más allá del conteo de palabras). Completa 'composition_analysis': "
+        "well_composed=true si la composición es adecuada para una pieza publicitaria; "
+        "issues con una lista breve de problemas encontrados (vacía si no hay problemas).",
+    ]
+    if want_product:
+        prompt_parts += [
+            "",
+            "## Evaluación: identificabilidad del producto",
+            f'Producto anunciado según el brief: "{product_description}"',
+            "Completa 'product_detection': identifiable=true si el producto descrito es "
+            "visualmente identificable en los frames mostrados.",
+        ]
+    else:
+        prompt_parts.append("\nDeja 'product_detection' en null -- no se pidió esta evaluación.")
+
+    image_parts = []
+    for p in frame_paths[:MAX_FRAMES_FOR_GEMINI]:
+        with open(p, "rb") as f:
+            b64 = base64.b64encode(f.read()).decode("ascii")
+        image_parts.append({"type": "image", "data": b64, "mime_type": "image/jpeg"})
+
+    try:
+        interaction = client.interactions.create(
+            model=GEMINI_MODEL,
+            input=[*image_parts, {"type": "text", "text": "\n".join(prompt_parts)}],
+            response_format=[{
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": VisualGeminiAnalysis.model_json_schema(),
+            }],
+        )
+        parsed = VisualGeminiAnalysis.model_validate_json(interaction.output_text)
+    except Exception as e:
+        print(f"⚠️ Análisis visual por Gemini omitido por error: {e}")
+        return {}
+
+    result: dict[str, Any] = {}
+    if parsed.composition_analysis is not None:
+        result["composition_analysis"] = parsed.composition_analysis.model_dump()
+    if want_product and parsed.product_detection is not None:
+        result["product_detection"] = parsed.product_detection.model_dump()
+    return result
+
+
+def _analyze_audio_gemini(audio_path: Path) -> dict[str, Any] | None:
+    client = _get_genai_client()
+    if client is None:
+        return None
+
+    with open(audio_path, "rb") as f:
+        b64 = base64.b64encode(f.read()).decode("ascii")
+    prompt = (
+        "Eres un revisor de QC de audio para creatividades publicitarias de video. "
+        "Escucha el audio adjunto y evalúa el balance entre música/efectos de fondo y "
+        "voz/narración. Completa 'narration_audible': true si la voz/narración se escucha "
+        "claramente por encima de la música o el sonido ambiente en todo momento relevante; "
+        "false si la música la opaca en algún tramo significativo."
+    )
+    try:
+        interaction = client.interactions.create(
+            model=GEMINI_MODEL,
+            input=[
+                {"type": "audio", "data": b64, "mime_type": "audio/wav"},
+                {"type": "text", "text": prompt},
+            ],
+            response_format=[{
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": MusicVoiceAnalysis.model_json_schema(),
+            }],
+        )
+        parsed = MusicVoiceAnalysis.model_validate_json(interaction.output_text)
+    except Exception as e:
+        print(f"⚠️ Análisis música/voz por Gemini omitido por error: {e}")
+        return None
+
+    return parsed.model_dump()
+
+
+def _analyze_semantic_gemini(ocr_lines: list[str], transcript_text: str, brief: dict[str, Any] | None) -> dict[str, Any]:
+    client = _get_genai_client()
+    if client is None:
+        return {}
+
+    semantic_cfg = (brief or {}).get("semantic") or {}
+    legal_cfg = (brief or {}).get("legal") or {}
+    key_messages = semantic_cfg.get("key_messages") or []
+    brand_positioning_statement = semantic_cfg.get("brand_positioning_statement")
+    guidelines_text = semantic_cfg.get("guidelines_text")
+    disclaimer_required = legal_cfg.get("disclaimer_required")
+    disclaimer_text_contains = legal_cfg.get("disclaimer_text_contains") or []
+
+    want_message = bool(key_messages)
+    want_brand = bool(brand_positioning_statement)
+    want_guideline = bool(guidelines_text) or bool(disclaimer_required)
+    if not (want_message or want_brand or want_guideline):
+        return {}
+
+    prompt_parts = [
+        "Eres un revisor de cumplimiento de marca para creatividades publicitarias de video.",
+        "Texto detectado por OCR en los frames del video:",
+        "\n".join(f"- {t}" for t in ocr_lines) or "(sin texto OCR detectado)",
+        "",
+        "Transcripción del audio:",
+        transcript_text or "(sin transcripción)",
+        "",
+    ]
+    if want_message:
+        prompt_parts += [
+            "## Evaluación 1: cumplimiento de mensaje",
+            "Mensajes clave que el brief exige comunicar:",
+            "\n".join(f"- {m}" for m in key_messages),
+            "Completa 'message_compliance': compliant=true si el OCR+transcripción comunican "
+            "razonablemente estos mensajes (no requiere texto literal exacto); matched_messages "
+            "con los detectados, missing_messages con los que no.",
+            "",
+        ]
+    if want_brand:
+        prompt_parts += [
+            "## Evaluación 2: posicionamiento de marca",
+            f'Statement de posicionamiento de marca del brief: "{brand_positioning_statement}"',
+            "Completa 'brand_positioning': compliant=true si el tono/mensaje comunicado es "
+            "consistente con ese posicionamiento.",
+            "",
+        ]
+    if want_guideline:
+        prompt_parts.append("## Evaluación 3: cumplimiento de lineamientos")
+        if guidelines_text:
+            prompt_parts.append(f'Lineamientos generales del brief: "{guidelines_text}"')
+        if disclaimer_required:
+            prompt_parts.append(
+                "Este brief EXIGE un disclaimer legal. Frases aproximadas que debería contener "
+                f"(no exactas): {disclaimer_text_contains or '(no especificadas; solo verificar que exista algún disclaimer)'}"
+            )
+        prompt_parts.append(
+            "Completa 'guideline_compliance': compliant=true si se cumplen los lineamientos Y "
+            "(si aplica) el disclaimer. Completa 'disclaimer_check' SOLO si se pidió evaluar un "
+            "disclaimer arriba (required según si el brief lo exige, found=true si el "
+            "OCR/transcript contiene un disclaimer razonablemente equivalente, matched_text con "
+            "el texto encontrado o null)."
+        )
+    prompt_parts.append(
+        "\nIMPORTANTE: completa SOLO los campos de las evaluaciones solicitadas arriba; deja los "
+        "demás campos del JSON en null."
+    )
+
+    try:
+        interaction = client.interactions.create(
+            model=GEMINI_MODEL,
+            input="\n".join(prompt_parts),
+            response_format=[{
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": SemanticAnalysis.model_json_schema(),
+            }],
+        )
+        parsed = SemanticAnalysis.model_validate_json(interaction.output_text)
+    except Exception as e:
+        print(f"⚠️ Análisis semántico por Gemini omitido por error: {e}")
+        return {}
+
+    result: dict[str, Any] = {}
+    if want_message and parsed.message_compliance is not None:
+        result["message_compliance"] = parsed.message_compliance.model_dump()
+    if want_brand and parsed.brand_positioning is not None:
+        result["brand_positioning"] = parsed.brand_positioning.model_dump()
+    if want_guideline and parsed.guideline_compliance is not None:
+        result["guideline_compliance"] = parsed.guideline_compliance.model_dump()
+    return result
 
 
 def _extract_audio(video_path: Path, audio_path: Path) -> bool:

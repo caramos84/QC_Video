@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from dotenv import load_dotenv
+
+load_dotenv()  # lee .env (GEMINI_API_KEY) antes de que pipeline.py lo consulte
+
 from fastapi import FastAPI, File, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from typing import Optional

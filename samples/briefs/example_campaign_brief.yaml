@@ -19,6 +19,14 @@ brand:
     - "#E2001A"
   logo_safe_zone_required: true
 
+semantic:
+  key_messages:
+    - "Envio gratis en compras desde $50.000"
+    - "Stock limitado"
+  brand_positioning_statement: "Marca líder, cercana y confiable para las familias colombianas."
+  guidelines_text: "Tono cercano y positivo; no usar superlativos absolutos sin respaldo."
+  product_description: "Kit de útiles escolares"
+
 expected_language: es
 
 # El catálogo (rules/catalog.yaml) trae CTA_PRESENCE... en realidad el rule_id

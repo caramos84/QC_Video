@@ -29,6 +29,13 @@ service = [
     "imageio-ffmpeg>=0.5",
     "rapidocr>=3.0",
     "faster-whisper>=1.0",
+    "google-genai>=2.3",
+    "pydantic>=2.0",
+    "python-dotenv>=1.0",
+    # cryptography (dep de google-genai/google-auth) no publica wheel para
+    # Python 3.13 en Mac Intel desde la 42.0.8 -- pin explícito, no una versión
+    # elegida por preferencia. Quitar el pin en una máquina con wheel disponible.
+    "cryptography==42.0.8",
 ]
 
 [build-system]
